@@ -254,6 +254,9 @@ async function loginAndGetTokens(credentialsOverride = null) {
         data = await postLogin(mfaPayload);
 
         if (data && data.msg === '200' && data.mfa_verified === true) {
+          await telegramOtpClient.notifyAllRecipients(
+            'TPO login is complete. Yash signed in successfully, and company monitoring has resumed.'
+          );
           break;
         }
 

@@ -127,6 +127,7 @@ describe('TPO Telegram Bot Unit Tests', () => {
 
     test('should submit the Telegram OTP to the login process and retain cookies', async () => {
       const requestOtp = jest.spyOn(telegramOtpClient, 'requestOtp').mockResolvedValue('123456');
+      const notifyAllRecipients = jest.spyOn(telegramOtpClient, 'notifyAllRecipients').mockResolvedValue();
       const makeChallenge = (salt) => ({
         algorithm: 'SHA-256',
         challenge: require('crypto').createHash('sha256').update(`${salt}0`).digest('hex'),
@@ -183,6 +184,9 @@ describe('TPO Telegram Bot Unit Tests', () => {
       expect(mfaAltcha.salt).toBe('mfa_salt');
       expect(tokens.epsToken).toBe('mock-mfa-token');
       expect(tokens.cookieString).toBe('AWSALB=mock-alb; EPS_TOKEN=mock-mfa-token');
+      expect(notifyAllRecipients).toHaveBeenCalledWith(
+        'TPO login is complete. Yash signed in successfully, and company monitoring has resumed.'
+      );
     });
 
     test('should keep requesting a fresh OTP until TPO accepts it', async () => {
@@ -269,6 +273,7 @@ describe('TPO Telegram Bot Unit Tests', () => {
       process.env = { ...originalEnv };
       process.env.TELEGRAM_BOT_TOKEN = 'mock-bot-token';
       process.env.TPO_OTP_TELEGRAM_USER_ID = '12345';
+      process.env.TELEGRAM_CHAT_ID = 'chat-a, chat-b';
     });
 
     afterEach(() => {
@@ -323,11 +328,21 @@ describe('TPO Telegram Bot Unit Tests', () => {
 
       await expect(telegramOtpClient.requestOtp()).resolves.toBe('123456');
 
-      const sentPrompt = axios.post.mock.calls.find(([url]) => url.endsWith('/sendMessage'));
-      expect(sentPrompt[1].chat_id).toBe('12345');
-      expect(sentPrompt[1].text).toBe(
+      const sentMessages = axios.post.mock.calls
+        .filter(([url]) => url.endsWith('/sendMessage'))
+        .map(([, payload]) => payload);
+      expect(sentMessages.map(message => message.chat_id)).toEqual([
+        'chat-a',
+        'chat-b',
+        '12345',
+        '12345'
+      ]);
+      expect(sentMessages[0].text).toMatch(/only in your private chat/i);
+      expect(sentMessages[0].text).toMatch(/Everyone else: please do not enter or send any OTP/i);
+      expect(sentMessages[2].text).toBe(
         'Session expired or TPO sign-in is required. Enter the current 6-digit OTP here to start/resume the bot. Send /cancel to stop.'
       );
+      expect(sentMessages.every(message => !message.text.includes('123456'))).toBe(true);
 
       const deletedMessages = axios.post.mock.calls
         .filter(([url]) => url.endsWith('/deleteMessage'))
