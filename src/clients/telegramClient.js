@@ -63,6 +63,7 @@ async function sendTelegramNotification(company, attachments = null, companyDeta
 
   const companyName = company.company || company.Company_name || company.name || 'N/A';
   console.log(`[${new Date().toISOString()}] [Telegram Client] Sending notification for "${companyName}" to ${chatIds.length} recipient(s)...`);
+  let allMessagesSent = true;
 
   // Basic fields from company list
   const placementType = company.placementtype || 'N/A';
@@ -109,11 +110,17 @@ async function sendTelegramNotification(company, attachments = null, companyDeta
   for (const chatId of chatIds) {
     try {
       // 1. Send text message
-      await axios.post(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      const response = await axios.post(`https://api.telegram.org/bot${botToken}/sendMessage`, {
         chat_id: chatId, 
         text: message,
         parse_mode: 'HTML'
       }, { timeout: 10000 });
+
+      if (!response.data || response.data.ok !== true) {
+        throw new Error(response.data && response.data.description
+          ? response.data.description
+          : 'Telegram did not confirm the message delivery.');
+      }
 
       // 2. Send attachments if present (downloaded via authenticated session,
       //    then uploaded as multipart to Telegram — URLs are behind the TPO auth wall)
@@ -144,12 +151,13 @@ async function sendTelegramNotification(company, attachments = null, companyDeta
         }
       }
     } catch (err) {
+      allMessagesSent = false;
       console.error(`[${new Date().toISOString()}] [Telegram Client] Failed to send message to chat ${chatId}:`, err.message);
     }
   }
 
-  console.log(`[${new Date().toISOString()}] [Telegram Client] Notification process completed for "${companyName}".`);
-  return true;
+  console.log(`[${new Date().toISOString()}] [Telegram Client] Notification process ${allMessagesSent ? 'completed' : 'incomplete'} for "${companyName}".`);
+  return allMessagesSent;
 }
 
 module.exports = {

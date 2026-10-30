@@ -227,10 +227,14 @@ async function sync() {
 
       // Send Telegram notification
       try {
-        await telegramClient.sendTelegramNotification(company, attachments, companyDetails);
-        companyLog.telegramSent = true;
-        processedState.telegramSent = true;
-        processedStateChanged = true;
+        const allRecipientsSent = await telegramClient.sendTelegramNotification(company, attachments, companyDetails);
+        if (allRecipientsSent) {
+          companyLog.telegramSent = true;
+          processedState.telegramSent = true;
+          processedStateChanged = true;
+        } else {
+          console.error(`[${new Date().toISOString()}] [Scheduler] Notification for "${companyName}" was not delivered to every configured chat. It will be retried on the next sync.`);
+        }
       } catch (err) {
         console.error(`[${new Date().toISOString()}] [Scheduler] Failed to send Telegram notification for "${companyName}":`, err.message);
       }

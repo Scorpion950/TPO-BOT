@@ -67,6 +67,8 @@ Run only one bot instance for a Telegram bot token. The OTP client uses Telegram
 
 4. Open a private chat with your bot and send `/start`. The OTP prompt is sent to the configured Telegram user ID in a private chat; it is not sent to notification groups or channels.
 
+`TELEGRAM_CHAT_ID` is a comma-separated list. Company notifications are attempted for every configured ID, while OTP prompts go only to `TPO_OTP_TELEGRAM_USER_ID`. Each individual recipient must first open the bot and send `/start`; for a group, add the bot to the group; for a channel, add the bot with permission to post. If Telegram rejects any company-message delivery, the bot logs that recipient failure and retries the posting on a later sync instead of marking it delivered to everyone.
+
 ### Protect credentials
 
 - Never commit `.env` or paste its contents into chat. It is ignored by Git.

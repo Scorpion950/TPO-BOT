@@ -553,5 +553,25 @@ describe('TPO Telegram Bot Unit Tests', () => {
       expect(axios.post.mock.calls[3][0]).toBe('https://api.telegram.org/botmock-bot-token/sendDocument');
       expect(axios.post.mock.calls[3][1]).toBeInstanceOf(FormData);
     });
+
+    test('should attempt all configured recipients and report partial message delivery', async () => {
+      process.env.TELEGRAM_CHAT_ID = 'mock-chat-id-1, mock-chat-id-2, mock-chat-id-3';
+      axios.post
+        .mockRejectedValueOnce(new Error('chat unavailable'))
+        .mockResolvedValueOnce({ data: { ok: true } })
+        .mockResolvedValueOnce({ data: { ok: true } });
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+      const result = await telegramClient.sendTelegramNotification({ name: 'Test Corp' });
+
+      expect(result).toBe(false);
+      expect(axios.post).toHaveBeenCalledTimes(3);
+      expect(axios.post.mock.calls.map(([url, payload]) => payload.chat_id)).toEqual([
+        'mock-chat-id-1',
+        'mock-chat-id-2',
+        'mock-chat-id-3'
+      ]);
+      errorSpy.mockRestore();
+    });
   });
 });
