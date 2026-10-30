@@ -5,8 +5,10 @@ process.env.TPO_PASSWORD = 'password123';
 const { parseTpoDateToIST } = require('../src/utils/dateParser');
 const tpoClient = require('../src/clients/tpoClient');
 const telegramClient = require('../src/clients/telegramClient');
+const telegramOtpClient = require('../src/clients/telegramOtpClient');
 const axios = require('axios');
 const FormData = require('form-data');
+const CryptoJS = require('crypto-js');
 
 // Mock axios
 jest.mock('axios');
@@ -110,6 +112,259 @@ describe('TPO Telegram Bot Unit Tests', () => {
       
       // Verify third call used refreshed cookie
       expect(axios.post.mock.calls[2][2].headers['Cookie']).toBe('EPS_TOKEN=mock-fresh-token; AWSALB=mock-alb');
+    });
+  });
+
+  describe('TPO Client MFA login', () => {
+    beforeEach(() => {
+      jest.clearAllMocks();
+      tpoClient._setCachedTokens(null);
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    test('should submit the Telegram OTP to the login process and retain cookies', async () => {
+      const requestOtp = jest.spyOn(telegramOtpClient, 'requestOtp').mockResolvedValue('123456');
+      const makeChallenge = (salt) => ({
+        algorithm: 'SHA-256',
+        challenge: require('crypto').createHash('sha256').update(`${salt}0`).digest('hex'),
+        salt,
+        signature: `sig-${salt}`,
+        maxnumber: 0
+      });
+      axios.get
+        .mockResolvedValueOnce({ data: makeChallenge('initial_salt') })
+        .mockResolvedValueOnce({ data: makeChallenge('mfa_salt') });
+      axios.post
+        .mockResolvedValueOnce({
+          data: {
+            msg: '200',
+            enable_mfa_based_login: true,
+            mfa_secret: true,
+            mfa_verified: false
+          },
+          headers: { 'set-cookie': ['AWSALB=mock-alb; Path=/'] }
+        })
+        .mockResolvedValueOnce({
+          data: {
+            msg: '200',
+            enable_mfa_based_login: true,
+            mfa_secret: true,
+            mfa_verified: true,
+            uid: 'student@example.com',
+            tenant: 'tenant'
+          },
+          headers: { 'set-cookie': ['EPS_TOKEN=mock-mfa-token; Path=/; HttpOnly'] }
+        });
+
+      const tokens = await tpoClient.loginAndGetTokens();
+
+      expect(requestOtp).toHaveBeenCalledTimes(1);
+      expect(axios.post).toHaveBeenCalledTimes(2);
+      expect(axios.post.mock.calls[0][0]).toBe('https://tpoapi.vierp.in/login/process');
+      expect(axios.post.mock.calls[1][0]).toBe('https://tpoapi.vierp.in/login/process');
+      expect(axios.post.mock.calls[1][2].headers.Cookie).toBe('AWSALB=mock-alb');
+      expect(axios.get).toHaveBeenCalledTimes(2);
+      expect(axios.get.mock.calls[1][1].headers.Cookie).toBe('AWSALB=mock-alb');
+
+      const key = CryptoJS.enc.Base64.parse('klKQSOngPDDh9deChl6l1q75fJzTnp+AHSUGorH4CBo=');
+      const encryptedParams = axios.post.mock.calls[1][1].params;
+      const loginPayload = JSON.parse(CryptoJS.AES.decrypt(
+        encryptedParams,
+        key,
+        { mode: CryptoJS.mode.ECB, padding: CryptoJS.pad.Pkcs7 }
+      ).toString(CryptoJS.enc.Utf8));
+
+      expect(loginPayload.value).toBe('MFA');
+      expect(loginPayload.selected_otp).toBe('123456');
+      const mfaAltcha = JSON.parse(Buffer.from(loginPayload.altcha, 'base64').toString('utf8'));
+      expect(mfaAltcha.salt).toBe('mfa_salt');
+      expect(tokens.epsToken).toBe('mock-mfa-token');
+      expect(tokens.cookieString).toBe('AWSALB=mock-alb; EPS_TOKEN=mock-mfa-token');
+    });
+
+    test('should keep requesting a fresh OTP until TPO accepts it', async () => {
+      const requestOtp = jest.spyOn(telegramOtpClient, 'requestOtp')
+        .mockResolvedValueOnce('111111')
+        .mockResolvedValueOnce('333333')
+        .mockResolvedValueOnce('444444')
+        .mockResolvedValueOnce('222222');
+      const notifyOtpUser = jest.spyOn(telegramOtpClient, 'notifyOtpUser').mockResolvedValue();
+      const makeChallenge = (salt) => ({
+        algorithm: 'SHA-256',
+        challenge: require('crypto').createHash('sha256').update(`${salt}0`).digest('hex'),
+        salt,
+        signature: `sig-${salt}`,
+        maxnumber: 0
+      });
+      axios.get
+        .mockResolvedValueOnce({ data: makeChallenge('initial_salt') })
+        .mockResolvedValueOnce({ data: makeChallenge('first_otp_salt') })
+        .mockResolvedValueOnce({ data: makeChallenge('second_otp_salt') })
+        .mockResolvedValueOnce({ data: makeChallenge('third_otp_salt') })
+        .mockResolvedValueOnce({ data: makeChallenge('fourth_otp_salt') });
+      axios.post
+        .mockResolvedValueOnce({
+          data: {
+            msg: '200',
+            enable_mfa_based_login: true,
+            mfa_secret: true,
+            mfa_verified: false
+          },
+          headers: { 'set-cookie': ['AWSALB=mock-alb; Path=/'] }
+        })
+        .mockRejectedValueOnce({
+          response: {
+            status: 400,
+            data: {
+              msg: 'Invalid OTP',
+              mfa_verified: false
+            },
+            headers: {}
+          }
+        })
+        .mockResolvedValueOnce({
+          data: {
+            msg: '200',
+            mfa_verified: false
+          },
+          headers: {}
+        })
+        .mockResolvedValueOnce({
+          data: {
+            msg: '200',
+            mfa_verified: false
+          },
+          headers: {}
+        })
+        .mockResolvedValueOnce({
+          data: {
+            msg: '200',
+            enable_mfa_based_login: true,
+            mfa_secret: true,
+            mfa_verified: true,
+            uid: 'student@example.com',
+            tenant: 'tenant'
+          },
+          headers: { 'set-cookie': ['EPS_TOKEN=mock-mfa-token; Path=/; HttpOnly'] }
+        });
+
+      await expect(tpoClient.loginAndGetTokens()).resolves.toMatchObject({
+        epsToken: 'mock-mfa-token'
+      });
+
+      expect(requestOtp.mock.calls).toEqual([[false], [true], [true], [true]]);
+      expect(notifyOtpUser).not.toHaveBeenCalled();
+      expect(axios.get).toHaveBeenCalledTimes(5);
+    });
+  });
+
+  describe('Telegram OTP access control', () => {
+    const originalEnv = process.env;
+
+    beforeEach(() => {
+      jest.clearAllMocks();
+      process.env = { ...originalEnv };
+      process.env.TELEGRAM_BOT_TOKEN = 'mock-bot-token';
+      process.env.TPO_OTP_TELEGRAM_USER_ID = '12345';
+    });
+
+    afterEach(() => {
+      process.env = originalEnv;
+    });
+
+    test('should accept only a six-digit code from the configured private user chat', async () => {
+      axios.post.mockImplementation(async (url, payload) => {
+        if (url.endsWith('/getUpdates')) {
+          if (payload.offset === -1) {
+            return { data: { ok: true, result: [] } };
+          }
+
+          return {
+            data: {
+              ok: true,
+              result: [
+                {
+                  update_id: 1,
+                  message: {
+                    message_id: 1,
+                    from: { id: 99999 },
+                    chat: { id: 99999, type: 'private' },
+                    text: '654321'
+                  }
+                },
+                {
+                  update_id: 2,
+                  message: {
+                    message_id: 2,
+                    from: { id: 12345 },
+                    chat: { id: 12345, type: 'private' },
+                    text: 'not-a-code'
+                  }
+                },
+                {
+                  update_id: 3,
+                  message: {
+                    message_id: 3,
+                    from: { id: 12345 },
+                    chat: { id: 12345, type: 'private' },
+                    text: '123456'
+                  }
+                }
+              ]
+            }
+          };
+        }
+
+        return { data: { ok: true, result: true } };
+      });
+
+      await expect(telegramOtpClient.requestOtp()).resolves.toBe('123456');
+
+      const sentPrompt = axios.post.mock.calls.find(([url]) => url.endsWith('/sendMessage'));
+      expect(sentPrompt[1].chat_id).toBe('12345');
+      expect(sentPrompt[1].text).toBe(
+        'Session expired or TPO sign-in is required. Enter the current 6-digit OTP here to start/resume the bot. Send /cancel to stop.'
+      );
+
+      const deletedMessages = axios.post.mock.calls
+        .filter(([url]) => url.endsWith('/deleteMessage'))
+        .map(([, payload]) => payload.message_id);
+      expect(deletedMessages).toEqual([2, 3]);
+    });
+
+    test('should clearly say the prior OTP was wrong when requesting a retry', async () => {
+      axios.post.mockImplementation(async (url, payload) => {
+        if (url.endsWith('/getUpdates')) {
+          if (payload.offset === -1) {
+            return { data: { ok: true, result: [] } };
+          }
+
+          return {
+            data: {
+              ok: true,
+              result: [{
+                update_id: 4,
+                message: {
+                  message_id: 4,
+                  from: { id: 12345 },
+                  chat: { id: 12345, type: 'private' },
+                  text: '123456'
+                }
+              }]
+            }
+          };
+        }
+
+        return { data: { ok: true, result: true } };
+      });
+
+      await expect(telegramOtpClient.requestOtp(true)).resolves.toBe('123456');
+
+      const retryPrompt = axios.post.mock.calls.find(([url]) => url.endsWith('/sendMessage'));
+      expect(retryPrompt[1].text).toMatch(/Wrong OTP/i);
     });
   });
 

@@ -1,0 +1,20 @@
+[Unit]
+Description=TPO company notification bot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=YOUR_USER
+WorkingDirectory=/home/YOUR_USER/TPO_Automation-bot
+EnvironmentFile=/home/YOUR_USER/TPO_Automation-bot/.env
+ExecStart=/usr/bin/node /home/YOUR_USER/TPO_Automation-bot/src/index.js
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/home/YOUR_USER/TPO_Automation-bot/storage
+
+[Install]
+WantedBy=multi-user.target

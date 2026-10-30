@@ -1,111 +1,192 @@
-# TPO Telegram Bot Notification Service
+# TPO Company Notification Bot
 
-A lightweight, headless Node.js service that monitors the TPO student portal (`tpo.vierp.in`) for new company job postings and delivers instant Telegram notifications complete with registration deadlines, package details, stipend, instructions, and downloaded Job Description (JD) attachments.
+A Node.js service that checks the TPO student portal for new company postings and sends company details and available job-description attachments to Telegram.
 
----
+## What it does
 
-## Key Features
+- Signs in to the TPO API using the account credentials configured in `.env`.
+- Solves the portal's ALTCHA proof-of-work challenge.
+- Requests the six-digit authenticator code in Telegram when the portal requires MFA.
+- Checks for postings immediately after startup, then follows `POLL_INTERVAL_CRON` (every 15 minutes by default).
+- Sends posting details, registration dates, package/stipend information, instructions, and available attachments.
+- Saves processed company IDs and a company cache under `storage/` to help avoid repeat notifications.
 
-- **Direct HTTP Authentication & ALTCHA Solver**: Pure Node.js authentication using cryptographic challenge solving (no heavy headless browsers / Puppeteer required).
-- **Instant Telegram Alerts**: Sends formatted HTML messages to one or multiple Telegram chats/channels as soon as a new posting appears.
-- **JD Attachment Delivery**: Automatically downloads authenticated job description documents (PDFs, DOCXs) from the TPO portal and forwards them directly to Telegram.
-- **Smart Change Detection & Deduplication**: Tracks processed company postings locally (`storage/processed_companies.json`) so notifications are never sent twice.
-- **Deadline-Aware**: Automatically checks registration deadlines in Indian Standard Time (IST, UTC+05:30) and skips expired jobs.
-- **Dual Trigger Modes**:
-  - **Scheduled Polling**: Runs in the background via `node-cron` (default: every 15 minutes, configurable).
-  - **On-Demand / One-Off Trigger**: Run `npm run check` (or `node src/index.js --once`) to perform a single check and exit immediately (great for external triggers, systemd timers, or GitHub Actions).
+Authentication tokens are kept in process memory, not persisted as session cookies. After a process restart, the bot signs in again and may ask for MFA. It does not share a login performed in a separate browser.
 
----
+## Requirements
 
-## Directory Structure
+- Node.js 20 or newer and npm.
+- A TPO portal account with MFA already enrolled.
+- A Telegram bot created through [@BotFather](https://t.me/BotFather).
+- A private chat started with that Telegram bot.
+- Your numeric Telegram user ID, available from [@userinfobot](https://t.me/userinfobot).
 
-```
-TPO_Automation/
-|-- src/
-|   |-- clients/
-|   |   |-- tpoClient.js         # TPO API authentication & data retrieval
-|   |   `-- telegramClient.js    # Telegram Bot API client (messages + files)
-|   |-- config/
-|   |   `-- paths.js             # Project paths resolution
-|   |-- services/
-|   |   `-- scheduler.js         # Synchronization logic & cron scheduler
-|   |-- utils/
-|   |   `-- dateParser.js        # IST timezone date parsing utility
-|   `-- index.js                 # Entry point (scheduler / --once trigger)
-|-- storage/                     # Processed company states & cache files
-|-- tests/                       # Unit tests (Jest)
-|-- package.json                 # Dependencies and scripts
-|-- .env.example                 # Environment template
-`-- README.md
-```
+Run only one bot instance for a Telegram bot token. The OTP client uses Telegram long polling (`getUpdates`), which conflicts with a webhook or another process polling the same bot.
 
----
+## Configure
 
-## Quick Setup
+1. Install dependencies:
 
-### 1. Prerequisites
-- **Node.js**: `v20` or higher
-- **Telegram Bot**:
-  1. Message [@BotFather](https://t.me/BotFather) on Telegram to create a bot and get your `TELEGRAM_BOT_TOKEN`.
-  2. Send a message to [@userinfobot](https://t.me/userinfobot) or your bot to obtain your `chat_id` (you can also use a group or channel ID).
+   ```powershell
+   npm install
+   ```
 
-### 2. Installation
+2. Copy the example environment file:
 
-```bash
+   **PowerShell**
+   ```powershell
+   Copy-Item .env.example .env
+   ```
+
+   **Linux / Raspberry Pi**
+   ```bash
+   cp .env.example .env
+   ```
+
+3. Edit `.env` and set:
+
+   | Variable | Purpose |
+   | --- | --- |
+   | `TPO_EMAIL` | Email/username for the TPO portal |
+   | `TPO_PASSWORD` | TPO portal password |
+   | `TELEGRAM_BOT_TOKEN` | Token from BotFather |
+   | `TELEGRAM_CHAT_ID` | One or more comma-separated notification chat IDs |
+   | `TPO_OTP_TELEGRAM_USER_ID` | Numeric Telegram user ID allowed to enter an OTP |
+   | `POLL_INTERVAL_CRON` | Optional cron schedule; defaults to `*/15 * * * *` |
+
+   Example values (replace placeholders with your own):
+
+   ```env
+   TPO_EMAIL=student@example.com
+   TPO_PASSWORD=replace_with_your_password
+   TELEGRAM_BOT_TOKEN=replace_with_your_bot_token
+   TELEGRAM_CHAT_ID=replace_with_your_notification_chat_id
+   TPO_OTP_TELEGRAM_USER_ID=replace_with_your_numeric_telegram_user_id
+   POLL_INTERVAL_CRON=*/15 * * * *
+   ```
+
+4. Open a private chat with your bot and send `/start`. The OTP prompt is sent to the configured Telegram user ID in a private chat; it is not sent to notification groups or channels.
+
+### Protect credentials
+
+- Never commit `.env` or paste its contents into chat. It is ignored by Git.
+- Do not save authenticator codes, cookies, or session tokens in `.env`.
+- The OTP is transmitted through Telegram. The bot accepts OTP input only from `TPO_OTP_TELEGRAM_USER_ID`, attempts to delete submitted code messages, and does not write codes to files or logs. Telegram message deletion is best-effort.
+- On a Raspberry Pi, restrict `.env` permissions with `chmod 600 .env`.
+
+## Run on Windows
+
+In PowerShell, from the project directory:
+
+```powershell
+cd "D:\Codes\BOT\TPO_Automation-bot"
+node --version
 npm install
-```
-
-### 3. Environment Configuration
-
-Copy `.env.example` to `.env`:
-
-```bash
-cp .env.example .env
-```
-
-Fill in your credentials in `backend/.env`:
-
-```env
-# TPO Student Portal Login
-TPO_EMAIL=your_student_email@example.com
-TPO_PASSWORD=your_secure_password
-
-# Telegram Bot
-TELEGRAM_BOT_TOKEN=123456789:ABCdefGHIjklMNOpqrSTUvwxYZ
-# Comma-separated list for multiple recipients:
-TELEGRAM_CHAT_ID=123456789
-
-# Optional: Polling frequency (default: every 15 minutes)
-POLL_INTERVAL_CRON=*/15 * * * *
-```
-
----
-
-## Running the Service
-
-### Continuous Background Polling (Daemon)
-```bash
 npm start
 ```
-*Note: The service checks once immediately upon startup, then runs on the configured cron schedule.*
 
-### On-Demand / Single Trigger
-To execute a single check and exit immediately:
-```bash
+`node --version` should report v20 or newer. Keep the terminal open while the bot runs. It checks immediately on startup, then at the configured cron schedule. Press **Ctrl+C** to stop it.
+
+To run one check and exit:
+
+```powershell
 npm run check
 ```
-*(equivalent to `node src/index.js --once`)*
 
-### Development Mode
-```bash
+For development with automatic Node.js restarts:
+
+```powershell
 npm run dev
 ```
 
----
+## Login and OTP behavior
 
-## Running Tests
+1. The bot signs in when it starts or when the portal reports that the current session is unauthorized/expired.
+2. If MFA is required, the bot sends a Telegram message asking for the current six-digit authenticator code.
+3. Reply to that message in the bot's private chat. Only the configured Telegram user ID is accepted. Send `/cancel` to cancel the current login attempt.
+4. For each OTP submission, the bot requests a fresh ALTCHA challenge. If the portal rejects a code, it immediately says **Wrong OTP** and waits for another code; it keeps retrying until the portal accepts a code or you send `/cancel`.
+5. While a login/OTP request is pending, that sync remains paused and overlapping scheduled checks are skipped. Once login succeeds, the sync continues.
 
-Run the test suite with Jest:
-```bash
+The bot relies on the portal's responses to detect an expired session; it does not assume a fixed 90- or 120-minute timeout. A manual browser login is separate from the bot's in-memory API session and does not itself authenticate the bot.
+
+## Polling and local state
+
+The default schedule is:
+
+```env
+POLL_INTERVAL_CRON=*/15 * * * *
+```
+
+This checks every 15 minutes. Change it only if you want a different polling interval. The service runs one sync immediately at startup. Concurrent syncs are skipped while an earlier sync is still in progress.
+
+The bot reads and writes:
+
+- `storage/processed_companies.json` — notification processing state.
+- `storage/cached_companies.json` — most recently fetched company list.
+
+These are local runtime data and are ignored by Git. Keep them on persistent storage if you want them preserved across restarts/redeployments.
+
+## Raspberry Pi: start after power returns
+
+The included systemd unit starts the service on boot and restarts it after an unexpected failure. These steps are for Raspberry Pi OS or another Linux distribution using systemd.
+
+1. Install Node.js 20 or newer and copy the project onto the Pi.
+2. In the project directory, install dependencies and create `.env` as described above:
+
+   ```bash
+   npm install
+   cp .env.example .env
+   mkdir -p storage
+   chmod 600 .env
+   ```
+
+3. Edit `.env` with the portal and Telegram values. Do not copy your laptop's `.env` into Git.
+4. Edit `deploy/tpo-automation.service`:
+   - Replace `YOUR_USER` with the Linux username running the service.
+   - Check the project path and `ExecStart` Node.js path; change them if your installation differs.
+5. Install and enable the unit:
+
+   ```bash
+   sudo cp deploy/tpo-automation.service /etc/systemd/system/tpo-automation.service
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now tpo-automation
+   ```
+
+6. Check service status and logs:
+
+   ```bash
+   sudo systemctl status tpo-automation
+   sudo journalctl -u tpo-automation -f
+   ```
+
+The Pi needs internet connectivity and accurate system time for authenticator codes. After power is restored, systemd restarts the process; if MFA is needed, the bot waits for your code in Telegram.
+
+## Tests
+
+Run the Jest suite:
+
+```powershell
 npm test
+```
+
+## Project layout
+
+```text
+src/
+  clients/
+    tpoClient.js          TPO authentication and API requests
+    telegramClient.js     Company notifications and attachments
+    telegramOtpClient.js  Private, allowlisted OTP prompts
+  config/
+    paths.js              Runtime storage paths
+  services/
+    scheduler.js          Company sync and cron polling
+  utils/
+    dateParser.js         TPO date parsing in IST
+  index.js                Application entry point
+deploy/
+  tpo-automation.service  Raspberry Pi systemd template
+tests/
+  app.test.js             Jest tests
+storage/                  Local runtime state (Git-ignored)
 ```

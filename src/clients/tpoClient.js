@@ -1,6 +1,7 @@
 const CryptoJS = require('crypto-js');
 const crypto = require('crypto');
 const axios = require('axios');
+const telegramOtpClient = require('./telegramOtpClient');
 
 // AES encryption key used by the TPO frontend (EduPlus Campus)
 const AES_KEY = CryptoJS.enc.Base64.parse('klKQSOngPDDh9deChl6l1q75fJzTnp+AHSUGorH4CBo=');
@@ -101,12 +102,15 @@ function hasCredentials() {
  * We replicate this server-side using Node's built-in crypto module.
  * @returns {Promise<string>} Base64-encoded ALTCHA solution payload
  */
-async function solveAltchaChallenge() {
+async function solveAltchaChallenge(cookieString = '') {
   console.log(`[${new Date().toISOString()}] [TPO Client] Fetching ALTCHA challenge...`);
 
   const challengeRes = await axios.get(`${TPO_API_BASE}/api/altcha/challenge`, {
     headers: {
-      'User-Agent': USER_AGENT
+      'User-Agent': USER_AGENT,
+      'Origin': `https://${TPO_DNS}`,
+      'Referer': `https://${TPO_DNS}/`,
+      ...(cookieString ? { Cookie: cookieString } : {})
     },
     timeout: 10000
   });
@@ -153,9 +157,11 @@ async function loginAndGetTokens(credentialsOverride = null) {
   const password = credentialsOverride?.password || process.env.TPO_PASSWORD;
 
   if (!email || !password) {
-    throw new Error(
+    const error = new Error(
       'TPO credentials are not configured. Please set TPO_EMAIL and TPO_PASSWORD in your .env file.'
     );
+    error.code = 'TPO_LOGIN_FAILED';
+    throw error;
   }
 
   console.log(`[${new Date().toISOString()}] [TPO Client] Logging in via HTTP API (no browser needed)...`);
@@ -169,57 +175,129 @@ async function loginAndGetTokens(credentialsOverride = null) {
   // Step 2: Solve the ALTCHA proof-of-work challenge
   const altchaPayload = await solveAltchaChallenge();
 
-  // Step 3: Encrypt the credentials (including the device public key for binding)
+  // Keep the login payload available for the site's second-step MFA submission.
   const credentialPayload = {
     uid: email,
     pass: password,
     publicKey: publicKeyBase64,
     altcha: altchaPayload,
-    dns: TPO_DNS
+    dns: TPO_DNS,
+    value: '',
+    selected_otp: ''
   };
-  const encryptedParams = epsEncrypt(credentialPayload);
+  let cookieString = '';
 
-  // Step 4: POST to the login endpoint
-  const response = await axios.post(
-    `${TPO_API_BASE}/login/process`,
-    { params: encryptedParams },
-    {
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': USER_AGENT,
-        'Origin': `https://${TPO_DNS}`,
-        'Referer': `https://${TPO_DNS}/`
-      },
-      timeout: 30000
+  const postLogin = async (payload) => {
+    try {
+      const response = await axios.post(
+        `${TPO_API_BASE}/login/process`,
+        { params: epsEncrypt(payload) },
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': USER_AGENT,
+            'Origin': `https://${TPO_DNS}`,
+            'Referer': `https://${TPO_DNS}/`,
+            ...(cookieString ? { Cookie: cookieString } : {})
+          },
+          timeout: 30000
+        }
+      );
+
+      cookieString = mergeCookies(cookieString, response.headers && response.headers['set-cookie']);
+      return response.data;
+    } catch (error) {
+      const response = error.response;
+      cookieString = mergeCookies(cookieString, response && response.headers && response.headers['set-cookie']);
+      if (payload.value === 'MFA' && isOtpRejected(response && response.data)) {
+        return response.data;
+      }
+      throw error;
     }
-  );
+  };
 
-  const data = response.data;
+  let data;
+  try {
+    data = await postLogin(credentialPayload);
+
+    if (
+      data &&
+      data.msg === '200' &&
+      data.enable_mfa_based_login === true &&
+      data.mfa_secret !== true &&
+      data.mfa_verified !== true
+    ) {
+      const error = new Error('TPO requires authenticator setup before automated sign-in. Complete MFA enrollment in the website first.');
+      error.code = 'TPO_LOGIN_FAILED';
+      throw error;
+    }
+
+    if (
+      data &&
+      data.msg === '200' &&
+      data.enable_mfa_based_login === true &&
+      data.mfa_secret === true &&
+      data.mfa_verified !== true
+    ) {
+      console.log(`[${new Date().toISOString()}] [TPO Client] TPO requires authenticator verification.`);
+      let retry = false;
+
+      while (true) {
+        const otp = await telegramOtpClient.requestOtp(retry);
+        const mfaAltchaPayload = await solveAltchaChallenge(cookieString);
+        const mfaPayload = {
+          ...credentialPayload,
+          altcha: mfaAltchaPayload,
+          value: 'MFA',
+          selected_otp: otp
+        };
+        data = await postLogin(mfaPayload);
+
+        if (data && data.msg === '200' && data.mfa_verified === true) {
+          break;
+        }
+
+        if (isOtpRejected(data)) {
+          retry = true;
+          continue;
+        }
+
+        if (!data || data.msg !== '200') {
+          const hint = data && data.msg ? data.msg : 'Unknown error';
+          await telegramOtpClient.notifyOtpUser(
+            'TPO login failed while verifying MFA. Check the portal status and try again on the next bot check.'
+          );
+          const error = new Error(`TPO MFA verification failed: ${hint}.`);
+          error.code = 'TPO_LOGIN_FAILED';
+          throw error;
+        }
+      }
+    }
+  } catch (error) {
+    error.code = error.code || 'TPO_LOGIN_FAILED';
+    throw error;
+  }
 
   // Step 5: Validate response
   if (!data || data.msg !== '200') {
     const hint = data && data.msg ? data.msg : 'Unknown error';
     if (typeof hint === 'string' && hint.includes('Security verification failed')) {
-      throw new Error('TPO login failed: ALTCHA verification rejected by server. This may be a timing issue — please try again.');
+      const error = new Error('TPO login failed: ALTCHA verification rejected by server. This may be a timing issue — please try again.');
+      error.code = 'TPO_LOGIN_FAILED';
+      throw error;
     }
-    throw new Error(`TPO login failed: ${hint}. Please check your credentials.`);
+    const error = new Error(`TPO login failed: ${hint}. Please check your credentials.`);
+    error.code = 'TPO_LOGIN_FAILED';
+    throw error;
   }
 
   // Step 6: Extract the EPS_TOKEN session cookie from Set-Cookie headers
-  const setCookieHeaders = (response.headers && response.headers['set-cookie']) || [];
-  const cookieString = setCookieHeaders.map(c => c.split(';')[0]).join('; ');
-
-  let epsTokenCookie = null;
-  for (const cookie of setCookieHeaders) {
-    const match = cookie.match(/EPS_TOKEN=([^;]+)/);
-    if (match) {
-      epsTokenCookie = match[1];
-      break;
-    }
-  }
+  const epsTokenCookie = cookieString.match(/(?:^|;\s*)EPS_TOKEN=([^;]+)/)?.[1] || null;
 
   if (!epsTokenCookie) {
-    throw new Error('TPO login succeeded but no EPS_TOKEN cookie was returned. The API may have changed.');
+    const error = new Error('TPO login succeeded but no EPS_TOKEN cookie was returned. The API may have changed.');
+    error.code = 'TPO_LOGIN_FAILED';
+    throw error;
   }
 
   // Step 7: Build tokens matching what the TPO frontend stores
@@ -233,6 +311,42 @@ async function loginAndGetTokens(credentialsOverride = null) {
 
   console.log(`[${new Date().toISOString()}] [TPO Client] Login successful! Tokens extracted via HTTP.`);
   return tokens;
+}
+
+function isOtpRejected(data) {
+  if (data && data.mfa_verified === false) {
+    return true;
+  }
+
+  const message = data && [data.msg, data.message, data.error]
+    .filter(value => typeof value === 'string')
+    .join(' ')
+    .toLowerCase();
+
+  return /(otp|authenticator|one[- ]time|verification code).*(invalid|incorrect|wrong|expired|failed)|(invalid|incorrect|wrong|expired|failed).*(otp|authenticator|one[- ]time|verification code)/.test(message);
+}
+
+function mergeCookies(existingCookieString, setCookieHeaders = []) {
+  const cookies = new Map(
+    existingCookieString
+      .split(';')
+      .map(cookie => cookie.trim())
+      .filter(Boolean)
+      .map(cookie => {
+        const separator = cookie.indexOf('=');
+        return [cookie.slice(0, separator), cookie.slice(separator + 1)];
+      })
+  );
+
+  for (const header of setCookieHeaders || []) {
+    const cookie = header.split(';')[0];
+    const separator = cookie.indexOf('=');
+    if (separator > 0) {
+      cookies.set(cookie.slice(0, separator), cookie.slice(separator + 1));
+    }
+  }
+
+  return Array.from(cookies, ([name, value]) => `${name}=${value}`).join('; ');
 }
 
 /**
@@ -250,7 +364,13 @@ async function getTokens(forceRefresh = false) {
   }
 
   console.log(`[${new Date().toISOString()}] [TPO Client] Token refresh required (force=${forceRefresh}). Initiating login...`);
-  const tokens = await loginAndGetTokens();
+  let tokens;
+  try {
+    tokens = await loginAndGetTokens();
+  } catch (error) {
+    error.code = error.code || 'TPO_LOGIN_FAILED';
+    throw error;
+  }
   cachedTokens = tokens;
   return cachedTokens;
 }
@@ -320,13 +440,17 @@ async function fetchCompanies() {
       }
 
       if (typeof data === 'string' && data.includes('<!DOCTYPE html>')) {
-        throw new Error(
+        const error = new Error(
           'API returned HTML page instead of JSON after token refresh. ' +
           'The EPS_TOKEN cookie may not be accepted for API auth. ' +
           'The TPO API auth mechanism may have changed.'
         );
+        error.code = 'TPO_LOGIN_FAILED';
+        throw error;
       }
-      throw new Error(`API response does not contain company_list after token refresh. Response keys: ${data ? Object.keys(data).join(', ') : 'N/A'}`);
+      const error = new Error(`API response does not contain company_list after token refresh. Response keys: ${data ? Object.keys(data).join(', ') : 'N/A'}`);
+      error.code = 'TPO_LOGIN_FAILED';
+      throw error;
     }
     throw error;
   }
@@ -366,11 +490,20 @@ async function fetchCompanyDetails(offeringId) {
     if (error.response && error.response.status === 401) {
       console.log(`[${new Date().toISOString()}] [TPO Client] API returned 401 (Unauthorized) on details fetch. Attempting token refresh...`);
       tokens = await getTokens(true);
-      const data = await makeRequest(tokens);
-      if (data && (data.msg === 'session expired' || data.status === '401' || data.status === 401)) {
-        throw new Error('API returned unauthorized after token refresh.');
+      try {
+        const data = await makeRequest(tokens);
+        if (data && (data.msg === 'session expired' || data.status === '401' || data.status === 401)) {
+          const error = new Error('API returned unauthorized after token refresh.');
+          error.code = 'TPO_LOGIN_FAILED';
+          throw error;
+        }
+        return data;
+      } catch (retryError) {
+        if (retryError.response && retryError.response.status === 401) {
+          retryError.code = 'TPO_LOGIN_FAILED';
+        }
+        throw retryError;
       }
-      return data;
     }
     throw error;
   }
@@ -429,10 +562,19 @@ async function fetchCompanyAttachments(offeringId) {
       try {
         const data = await makeRequest(tokens);
         if (data && (data.msg === 'session expired' || data.status === '401' || data.status === 401)) {
-          return null;
+          const error = new Error('API returned unauthorized after token refresh.');
+          error.code = 'TPO_LOGIN_FAILED';
+          throw error;
         }
         return data;
       } catch (retryErr) {
+        if (retryErr.code === 'TPO_LOGIN_FAILED') {
+          throw retryErr;
+        }
+        if (retryErr.response && retryErr.response.status === 401) {
+          retryErr.code = 'TPO_LOGIN_FAILED';
+          throw retryErr;
+        }
         return null;
       }
     }

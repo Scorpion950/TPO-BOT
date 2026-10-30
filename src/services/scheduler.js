@@ -208,6 +208,9 @@ async function sync() {
       try {
         companyDetails = await tpoClient.fetchCompanyDetails(company.id);
       } catch (err) {
+        if (err.code === 'TPO_LOGIN_FAILED') {
+          throw err;
+        }
         console.error(`[${new Date().toISOString()}] [Scheduler] Failed to fetch company details for "${companyName}":`, err.message);
       }
 
@@ -216,6 +219,9 @@ async function sync() {
       try {
         attachments = await tpoClient.fetchCompanyAttachments(company.id);
       } catch (err) {
+        if (err.code === 'TPO_LOGIN_FAILED') {
+          throw err;
+        }
         console.error(`[${new Date().toISOString()}] [Scheduler] Failed to fetch attachments for "${companyName}":`, err.message);
       }
 
