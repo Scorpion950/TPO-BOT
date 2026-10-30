@@ -67,31 +67,6 @@ async function notifyOtpUser(text) {
   });
 }
 
-async function notifyAllRecipients(text) {
-  const botToken = process.env.TELEGRAM_BOT_TOKEN;
-  const chatIds = [...new Set(
-    (process.env.TELEGRAM_CHAT_ID || '')
-      .split(',')
-      .map(chatId => chatId.trim())
-      .filter(Boolean)
-  )];
-
-  if (!botToken || chatIds.length === 0) {
-    return;
-  }
-
-  for (const chatId of chatIds) {
-    try {
-      await callTelegram(botToken, 'sendMessage', {
-        chat_id: chatId,
-        text
-      });
-    } catch (error) {
-      console.warn(`[${new Date().toISOString()}] [Telegram OTP] Could not send login status to a configured notification chat: ${error.message}`);
-    }
-  }
-}
-
 async function requestOtp(retry = false) {
   if (activeOtpRequest) {
     throw new Error('A TPO OTP request is already in progress.');
@@ -103,9 +78,6 @@ async function requestOtp(retry = false) {
   try {
     if (!retry) {
       await discardPendingUpdates(botToken);
-      await notifyAllRecipients(
-        'TPO login is required, so company monitoring is paused. Yash: please enter the OTP only in your private chat with this bot. Everyone else: please do not enter or send any OTP. Monitoring will resume after Yash signs in.'
-      );
     }
     await callTelegram(botToken, 'sendMessage', {
       chat_id: userId,
@@ -173,6 +145,5 @@ async function requestOtp(retry = false) {
 
 module.exports = {
   requestOtp,
-  notifyOtpUser,
-  notifyAllRecipients
+  notifyOtpUser
 };
