@@ -65,7 +65,7 @@ Run only one bot instance for a Telegram bot token. The OTP client uses Telegram
    POLL_INTERVAL_CRON=*/15 * * * *
    ```
 
-4. Open a private chat with your bot and send `/start`. OTP entry is accepted only from the configured Telegram user ID in that private chat.
+4. Open a private chat with your bot and send `/start`. Send `/continue` to immediately run the normal TPO login and company-check process again. The command is accepted only from `TPO_OTP_TELEGRAM_USER_ID` in a private chat. OTP entry is also restricted to that user and chat.
 
 `TELEGRAM_CHAT_ID` is a comma-separated list. Only company notifications are sent to every configured ID. OTP prompts, login failures, and all other login-related messages are sent only to `TPO_OTP_TELEGRAM_USER_ID`; other chats receive no OTP or login-status messages. Each individual recipient must first open the bot and send `/start`; for a group, add the bot to the group; for a channel, add the bot with permission to post. If Telegram rejects any company-message delivery, the bot logs that recipient failure and retries the posting on a later sync instead of marking it delivered to everyone.
 

@@ -5,6 +5,13 @@ const LONG_POLL_SECONDS = 20;
 
 let activeOtpRequest = false;
 let nextUpdateOffset;
+let commandListenerRunning = false;
+let commandListenerTask = null;
+let commandListenerReady = Promise.resolve();
+let continueHandler = null;
+let otpResponseHandler = null;
+
+const delay = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
 function getConfig() {
   const botToken = process.env.TELEGRAM_BOT_TOKEN;
@@ -67,6 +74,136 @@ async function notifyOtpUser(text) {
   });
 }
 
+function isAuthorizedPrivateChat(message, userId) {
+  const senderId = message.from && String(message.from.id);
+  const chatId = message.chat && String(message.chat.id);
+
+  return senderId === userId && chatId === userId && message.chat.type === 'private';
+}
+
+async function handleAuthorizedMessage(message, botToken, userId) {
+  if (!isAuthorizedPrivateChat(message, userId)) {
+    return;
+  }
+
+  const text = typeof message.text === 'string' ? message.text.trim() : '';
+
+  if (text === '/continue') {
+    if (otpResponseHandler) {
+      await notifyOtpUser('A login attempt is already waiting for your OTP. Enter the current 6-digit code or send /cancel.');
+      return;
+    }
+
+    await notifyOtpUser('Starting a new TPO login and company check now.');
+    Promise.resolve()
+      .then(() => continueHandler())
+      .catch(error => {
+        console.error(`[${new Date().toISOString()}] [Telegram OTP] Could not start a manual sync: ${error.message}`);
+        notifyOtpUser('Could not start the TPO login/check. Please check the bot logs and try /continue again.')
+          .catch(notifyError => {
+            console.error(`[${new Date().toISOString()}] [Telegram OTP] Could not report the manual sync failure: ${notifyError.message}`);
+          });
+      });
+    return;
+  }
+
+  if (!otpResponseHandler) {
+    return;
+  }
+
+  if (text === '/cancel') {
+    await deleteMessage(botToken, userId, message.message_id);
+    const reject = otpResponseHandler.reject;
+    otpResponseHandler = null;
+    reject(new Error('TPO OTP entry was cancelled in Telegram.'));
+    return;
+  }
+
+  if (/^\d{6}$/.test(text)) {
+    await deleteMessage(botToken, userId, message.message_id);
+    const resolve = otpResponseHandler.resolve;
+    otpResponseHandler = null;
+    resolve(text);
+    return;
+  }
+
+  await deleteMessage(botToken, userId, message.message_id);
+  await notifyOtpUser('That was not a 6-digit code. Please send the current code from your authenticator app, or /cancel.');
+}
+
+async function pollTelegramUpdates() {
+  const { botToken, userId } = getConfig();
+  let markReady;
+  commandListenerReady = new Promise(resolve => {
+    markReady = resolve;
+  });
+
+  while (commandListenerRunning) {
+    try {
+      await discardPendingUpdates(botToken);
+      break;
+    } catch (error) {
+      console.error(`[${new Date().toISOString()}] [Telegram OTP] Could not clear pending Telegram updates: ${error.message}`);
+      await delay(1000);
+    }
+  }
+  markReady();
+
+  while (commandListenerRunning) {
+    try {
+      const updates = await callTelegram(
+        botToken,
+        'getUpdates',
+        {
+          ...(nextUpdateOffset === undefined ? {} : { offset: nextUpdateOffset }),
+          timeout: LONG_POLL_SECONDS,
+          allowed_updates: ['message']
+        },
+        (LONG_POLL_SECONDS + 5) * 1000
+      );
+
+      if (!Array.isArray(updates)) {
+        continue;
+      }
+
+      for (const update of updates) {
+        nextUpdateOffset = update.update_id + 1;
+        if (update.message) {
+          await handleAuthorizedMessage(update.message, botToken, userId);
+        }
+      }
+    } catch (error) {
+      if (commandListenerRunning) {
+        console.error(`[${new Date().toISOString()}] [Telegram OTP] Telegram update polling failed: ${error.message}`);
+        await delay(1000);
+      }
+    }
+  }
+}
+
+function startCommandListener(onContinue) {
+  if (commandListenerRunning) {
+    return;
+  }
+  if (typeof onContinue !== 'function') {
+    throw new Error('Telegram /continue requires a sync handler.');
+  }
+
+  getConfig();
+  continueHandler = onContinue;
+  commandListenerRunning = true;
+  commandListenerTask = pollTelegramUpdates();
+}
+
+async function stopCommandListener() {
+  commandListenerRunning = false;
+  if (commandListenerTask) {
+    await commandListenerTask;
+    commandListenerTask = null;
+  }
+  continueHandler = null;
+}
+
 async function requestOtp(retry = false) {
   if (activeOtpRequest) {
     throw new Error('A TPO OTP request is already in progress.');
@@ -76,15 +213,27 @@ async function requestOtp(retry = false) {
   activeOtpRequest = true;
 
   try {
-    if (!retry) {
+    if (commandListenerRunning) {
+      await commandListenerReady;
+    } else if (!retry) {
       await discardPendingUpdates(botToken);
     }
+    const listenerOtpPromise = commandListenerRunning
+      ? new Promise((resolve, reject) => {
+        otpResponseHandler = { resolve, reject };
+      })
+      : null;
+
     await callTelegram(botToken, 'sendMessage', {
       chat_id: userId,
       text: retry
         ? 'Wrong OTP. Enter the current 6-digit OTP again, or send /cancel to stop.'
         : 'Session expired or TPO sign-in is required. Enter the current 6-digit OTP here to start/resume the bot. Send /cancel to stop.'
     });
+
+    if (listenerOtpPromise) {
+      return await listenerOtpPromise;
+    }
 
     while (true) {
       const updates = await callTelegram(
@@ -109,41 +258,32 @@ async function requestOtp(retry = false) {
           continue;
         }
 
-        const senderId = message.from && String(message.from.id);
-        const chatId = message.chat && String(message.chat.id);
-        const isAuthorizedPrivateChat =
-          senderId === userId &&
-          chatId === userId &&
-          message.chat.type === 'private';
+        let otp;
+        let cancelled = false;
+        otpResponseHandler = {
+          resolve: value => { otp = value; },
+          reject: () => { cancelled = true; }
+        };
+        await handleAuthorizedMessage(message, botToken, userId);
+        otpResponseHandler = null;
 
-        if (!isAuthorizedPrivateChat) {
-          continue;
-        }
-
-        const text = typeof message.text === 'string' ? message.text.trim() : '';
-        if (text === '/cancel') {
-          await deleteMessage(botToken, userId, message.message_id);
+        if (cancelled) {
           throw new Error('TPO OTP entry was cancelled in Telegram.');
         }
-
-        if (/^\d{6}$/.test(text)) {
-          await deleteMessage(botToken, userId, message.message_id);
-          return text;
+        if (otp) {
+          return otp;
         }
-
-        await deleteMessage(botToken, userId, message.message_id);
-        await callTelegram(botToken, 'sendMessage', {
-          chat_id: userId,
-          text: 'That was not a 6-digit code. Please send the current code from your authenticator app, or /cancel.'
-        });
       }
     }
   } finally {
     activeOtpRequest = false;
+    otpResponseHandler = null;
   }
 }
 
 module.exports = {
   requestOtp,
-  notifyOtpUser
+  notifyOtpUser,
+  startCommandListener,
+  stopCommandListener
 };

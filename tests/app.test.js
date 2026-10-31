@@ -273,7 +273,65 @@ describe('TPO Telegram Bot Unit Tests', () => {
     });
 
     afterEach(() => {
+      return telegramOtpClient.stopCommandListener();
+    });
+
+    afterEach(() => {
       process.env = originalEnv;
+    });
+
+    test('should run a manual sync for /continue from the authorized private user only', async () => {
+      let continueCalled;
+      const manualSync = new Promise(resolve => {
+        continueCalled = resolve;
+      });
+      const messages = [
+        {
+          update_id: 1,
+          message: {
+            message_id: 1,
+            from: { id: 99999 },
+            chat: { id: 99999, type: 'private' },
+            text: '/continue'
+          }
+        },
+        {
+          update_id: 2,
+          message: {
+            message_id: 2,
+            from: { id: 12345 },
+            chat: { id: 12345, type: 'private' },
+            text: '/continue'
+          }
+        }
+      ];
+      const onContinue = jest.fn(continueCalled);
+      axios.post.mockImplementation(async (url, payload) => {
+        if (url.endsWith('/getUpdates')) {
+          if (payload.offset === -1) {
+            return { data: { ok: true, result: [] } };
+          }
+          return {
+            data: {
+              ok: true,
+              result: messages.splice(0, messages.length)
+            }
+          };
+        }
+        return { data: { ok: true, result: true } };
+      });
+
+      telegramOtpClient.startCommandListener(onContinue);
+      await manualSync;
+      await telegramOtpClient.stopCommandListener();
+
+      expect(onContinue).toHaveBeenCalledTimes(1);
+      expect(axios.post.mock.calls.filter(([url]) => url.endsWith('/sendMessage')).map(([, payload]) => payload)).toEqual([
+        {
+          chat_id: '12345',
+          text: 'Starting a new TPO login and company check now.'
+        }
+      ]);
     });
 
     test('should accept only a six-digit code from the configured private user chat', async () => {

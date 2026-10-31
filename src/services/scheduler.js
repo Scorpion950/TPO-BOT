@@ -2,6 +2,7 @@ const fs = require('fs');
 const cron = require('node-cron');
 const tpoClient = require('../clients/tpoClient');
 const telegramClient = require('../clients/telegramClient');
+const telegramOtpClient = require('../clients/telegramOtpClient');
 const { parseTpoDateToIST } = require('../utils/dateParser');
 const { storagePath } = require('../config/paths');
 
@@ -272,6 +273,18 @@ async function sync() {
 function startScheduler() {
   const cronExpr = process.env.POLL_INTERVAL_CRON || '*/15 * * * *';
   console.log(`[${new Date().toISOString()}] [Scheduler] Starting node-cron scheduler (schedule: "${cronExpr}")...`);
+
+  try {
+    telegramOtpClient.startCommandListener(async () => {
+      if (isSyncing) {
+        await telegramOtpClient.notifyOtpUser('A TPO login/company check is already running. Please wait for it to finish.');
+        return;
+      }
+      await sync();
+    });
+  } catch (error) {
+    console.error(`[${new Date().toISOString()}] [Scheduler] Telegram /continue is unavailable: ${error.message}`);
+  }
 
   cron.schedule(cronExpr, async () => {
     await sync();
