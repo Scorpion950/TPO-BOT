@@ -623,6 +623,24 @@ describe('TPO Telegram Bot Unit Tests', () => {
       expect(message).toContain('2. Personal Interview | Date: 27-May-2026 | Final round');
     });
 
+    test('should show N/A for company details that are unavailable', async () => {
+      axios.post.mockResolvedValue({ data: { ok: true } });
+
+      const result = await telegramClient.sendTelegramNotification({ name: 'Test Corp' });
+
+      expect(result).toBe(true);
+      const message = axios.post.mock.calls[0][1].text;
+      expect(message).toContain('Package:</b> N/A – N/A');
+      expect(message).toContain('Stipend:</b> N/A – N/A');
+      expect(message).toContain('Job Location:</b> N/A');
+      expect(message).toContain('Job Type:</b> N/A');
+      expect(message).toContain('Registration Starts:</b> N/A N/A');
+      expect(message).toContain('Deadline (IST):</b> N/A N/A');
+      expect(message).toContain('<b>Company Criteria:</b>\n  • N/A');
+      expect(message).toContain('<b>Company Selection Procedure:</b>\n  • N/A');
+      expect(message).toContain('<b>Instructions:</b>\n  • N/A');
+    });
+
     test('should send text message and attachments successfully to multiple chat IDs', async () => {
       process.env.TELEGRAM_CHAT_ID = 'mock-chat-id-1, mock-chat-id-2';
       expect(telegramClient.isConfigured()).toBe(true);

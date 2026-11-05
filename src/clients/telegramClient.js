@@ -99,6 +99,10 @@ function formatTimeWithMeridiem(time) {
   return `${hour12}:${String(minute).padStart(2, '0')} ${meridiem}`;
 }
 
+function formatRegistrationDateTime(date, time) {
+  return `${displayValue(date)} ${formatTimeWithMeridiem(time) || 'N/A'}`;
+}
+
 function getInstructionValue(lines, labels) {
   const labelPattern = labels.map(label => label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
   const pattern = new RegExp(`^\\s*(?:[•*-]\\s*)?(?:${labelPattern})\\s*:\\s*(.+?)\\s*$`, 'i');
@@ -129,13 +133,13 @@ async function sendTelegramNotification(company, attachments = null, companyDeta
 
   // Basic fields from company list
   const placementType = company.placementtype || 'N/A';
-  const regStart = `${company.regStartdate || 'N/A'} ${formatTimeWithMeridiem(company.regStarttime)}`.trim();
-  const regEnd   = `${company.regEnddate   || 'N/A'} ${formatTimeWithMeridiem(company.regEndtime)}`.trim();
+  const regStart = formatRegistrationDateTime(company.regStartdate, company.regStarttime);
+  const regEnd   = formatRegistrationDateTime(company.regEnddate, company.regEndtime);
 
   // Extra fields from company details (CompanyofferingInfo)
   let minPkg = 'N/A', maxPkg = 'N/A', minStipend = 'N/A', maxStipend = 'N/A';
   let jobLocation = 'N/A', jobType = 'N/A';
-  let instructionsText = '';
+  let instructionsText = '\n\n<b>Instructions:</b>\n  • N/A';
   let criteriaText = '\n\n<b>Company Criteria:</b>\n  • N/A';
   let selectionProcedureText = '\n\n<b>Company Selection Procedure:</b>\n  • N/A';
 
@@ -164,10 +168,10 @@ async function sendTelegramNotification(company, attachments = null, companyDeta
       || displayValue(getValue(off, ['jobType', 'internshipType', 'placementMode']))
       || displayValue(getValue(companyDetails, ['jobType', 'internshipType', 'placementMode']));
 
-    if (parts.length > 0) {
-      instructionsText = '\n\n<b>Instructions:</b>\n' +
-        instructionLines.map(l => `  • ${escapeHtml(l)}`).join('\n');
-    }
+    instructionsText = '\n\n<b>Instructions:</b>\n' +
+      (instructionLines.length > 0
+        ? instructionLines.map(l => `  • ${escapeHtml(l)}`).join('\n')
+        : '  • N/A');
 
     const criteriaFields = [
       'companyCriteriaList', 'companyCriteria', 'companyCriteriaDetails',
