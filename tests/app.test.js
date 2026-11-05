@@ -577,6 +577,52 @@ describe('TPO Telegram Bot Unit Tests', () => {
       expect(axios.post.mock.calls[1][1]).toBeInstanceOf(FormData);
     });
 
+    test('should include company criteria, selection steps, job details, and AM/PM times', async () => {
+      axios.post.mockResolvedValue({ data: { ok: true } });
+      const company = {
+        company: 'Onelab Ventures',
+        placementtype: 'Regular',
+        regStartdate: '26-May-2026',
+        regStarttime: '10:00',
+        regEnddate: '27-May-2026',
+        regEndtime: '18:00'
+      };
+      const companyDetails = {
+        companyoffering: {
+          minPackage: 4,
+          maxPackage: 6,
+          minStipend: 15000,
+          maxStipend: 15000,
+          jobLocations: 'Pune',
+          internshipType: 'Internship'
+        },
+        instructionlist: [
+          { instr: '<p>Location: Baner, Pune (Hybrid)</p><p>Job Type: Full-Time Internship</p>' }
+        ],
+        companyCriteriaList: [
+          { degree: 'Graduation', criteria: 8, program: 'All' }
+        ],
+        companySelectionProcedureList: [
+          { roundNo: 1, roundDetails: 'Online Test', date: '26-May-2026', isfinal: false },
+          { roundNo: 2, roundDetails: 'Personal Interview', date: '27-May-2026', isfinal: true }
+        ]
+      };
+
+      const result = await telegramClient.sendTelegramNotification(company, null, companyDetails);
+
+      expect(result).toBe(true);
+      const message = axios.post.mock.calls[0][1].text;
+      expect(message).toContain('Job Location:</b> Baner, Pune (Hybrid)');
+      expect(message).toContain('Job Type:</b> Full-Time Internship');
+      expect(message).toContain('Registration Starts:</b> 26-May-2026 10:00 AM');
+      expect(message).toContain('Deadline (IST):</b> 27-May-2026 6:00 PM');
+      expect(message).toContain('<b>Company Criteria:</b>');
+      expect(message).toContain('Degree: Graduation | Criteria (percentage/CPI): 8 | Program: All');
+      expect(message).toContain('<b>Company Selection Procedure:</b>');
+      expect(message).toContain('1. Online Test | Date: 26-May-2026');
+      expect(message).toContain('2. Personal Interview | Date: 27-May-2026 | Final round');
+    });
+
     test('should send text message and attachments successfully to multiple chat IDs', async () => {
       process.env.TELEGRAM_CHAT_ID = 'mock-chat-id-1, mock-chat-id-2';
       expect(telegramClient.isConfigured()).toBe(true);
