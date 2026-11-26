@@ -7,7 +7,7 @@ A Node.js service that checks the TPO student portal for new company postings an
 - Signs in to the TPO API using the account credentials configured in `.env`.
 - Solves the portal's ALTCHA proof-of-work challenge.
 - Requests the six-digit authenticator code in Telegram when the portal requires MFA.
-- Checks for postings immediately after startup, then follows `POLL_INTERVAL_CRON` (every 15 minutes by default).
+- Checks for postings immediately after startup, then follows `POLL_INTERVAL_CRON` (every 8 minutes by default).
 - Sends posting details, registration dates, package/stipend information, instructions, and available attachments.
 - Saves processed company IDs and a company cache under `storage/` to help avoid repeat notifications.
 
@@ -52,7 +52,7 @@ Run only one bot instance for a Telegram bot token. The OTP client uses Telegram
    | `TELEGRAM_BOT_TOKEN` | Token from BotFather |
    | `TELEGRAM_CHAT_ID` | One or more comma-separated notification chat IDs |
    | `TPO_OTP_TELEGRAM_USER_ID` | Numeric Telegram user ID allowed to enter an OTP |
-   | `POLL_INTERVAL_CRON` | Optional cron schedule; defaults to `*/15 * * * *` |
+   | `POLL_INTERVAL_CRON` | Optional cron schedule; defaults to `*/8 * * * *` |
 
    Example values (replace placeholders with your own):
 
@@ -62,7 +62,7 @@ Run only one bot instance for a Telegram bot token. The OTP client uses Telegram
    TELEGRAM_BOT_TOKEN=replace_with_your_bot_token
    TELEGRAM_CHAT_ID=replace_with_your_notification_chat_id
    TPO_OTP_TELEGRAM_USER_ID=replace_with_your_numeric_telegram_user_id
-   POLL_INTERVAL_CRON=*/15 * * * *
+   POLL_INTERVAL_CRON=*/8 * * * *
    ```
 
 4. Open a private chat with your bot and send `/start`. Send `/continue` to immediately run the normal TPO login and company-check process again. The command is accepted only from `TPO_OTP_TELEGRAM_USER_ID` in a private chat. OTP entry is also restricted to that user and chat.
@@ -116,10 +116,10 @@ The bot relies on the portal's responses to detect an expired session; it does n
 The default schedule is:
 
 ```env
-POLL_INTERVAL_CRON=*/15 * * * *
+POLL_INTERVAL_CRON=*/8 * * * *
 ```
 
-This checks every 15 minutes. Change it only if you want a different polling interval. The service runs one sync immediately at startup. Concurrent syncs are skipped while an earlier sync is still in progress.
+This checks every 8 minutes. Change it only if you want a different polling interval. The service runs one sync immediately at startup. Concurrent syncs are skipped while an earlier sync is still in progress.
 
 The bot reads and writes:
 

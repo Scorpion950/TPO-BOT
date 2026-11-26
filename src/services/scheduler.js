@@ -268,10 +268,10 @@ async function sync() {
 
 /**
  * Initializes and starts the cron scheduler.
- * Polling interval defaults to every 15 minutes, configurable via POLL_INTERVAL_CRON env var.
+ * Polling interval defaults to every 8 minutes, configurable via POLL_INTERVAL_CRON env var.
  */
 function startScheduler() {
-  const cronExpr = process.env.POLL_INTERVAL_CRON || '*/15 * * * *';
+  const cronExpr = process.env.POLL_INTERVAL_CRON || '*/8 * * * *';
   console.log(`[${new Date().toISOString()}] [Scheduler] Starting node-cron scheduler (schedule: "${cronExpr}")...`);
 
   try {
